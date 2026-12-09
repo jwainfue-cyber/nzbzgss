@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">X Hybrid</string>
+    <string name="x_app_helper_service_label">X Hybrid Helper</string>
+    <string name="x_app_helper_service_description">Assists official X Android app onboarding by filling random Name, DOB, preferences, and onboarding steps while keeping Mail, Code, Username, and Password manual.</string>
+</resources>

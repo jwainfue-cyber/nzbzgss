@@ -1,0 +1,6 @@
+{
+  "name": "X Hybrid",
+  "description": "Standalone hybrid automation assistant for the official X Android app. Fills Name, DOB, preferences, and onboarding steps automatically while keeping Mail, OTP, Password, and Username manual.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

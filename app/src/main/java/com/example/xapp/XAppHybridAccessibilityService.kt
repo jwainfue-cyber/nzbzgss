@@ -3,6 +3,9 @@ package com.example.xapp
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -19,6 +22,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Calendar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -186,41 +190,57 @@ class XAppHybridAccessibilityService : AccessibilityService() {
             }
             val joinedLower = pageTexts.joinToString(" | ").lowercase()
 
-            // 1) Date picker wheel / dialog takes priority if open and not yet filled
-            if (state.autoNameAndDob && !dobFilledInRun && handleDatePickerIfPresent(allNodes, joinedLower, state)) {
-                followUpDelayMs = randRange(260, 460)
-                return
-            }
-
-            // 2) Captcha / Arkose human verification — never tamper
+            // 1) Captcha / Arkose human verification — never tamper
             if (isCaptchaOrChallengeScreen(joinedLower)) {
                 XAppHybridController.updateStatus("Manual: Captcha সমাধান করুন", waitingForManual = true)
                 return
             }
 
-            // 3) Check strictly manual user screens first (OTP, Password, Username)
+            // 2) Check strictly manual user screens first (OTP, Password, Username)
             if (isOtpScreen(allNodes, joinedLower)) {
                 if (state.manualOtp) {
-                    XAppHybridController.updateStatus("Manual: OTP কোড বসিয়ে Next চাপুন", waitingForManual = true)
+                    XAppHybridController.updateStatus("Manual: OTP কোড বসিয়ে Continue চাপুন", waitingForManual = true)
                 }
                 return
             }
 
             if (isPasswordScreen(allNodes, joinedLower)) {
                 if (state.manualPassword) {
-                    XAppHybridController.updateStatus("Manual: Password বসিয়ে Next চাপুন", waitingForManual = true)
+                    XAppHybridController.updateStatus("Manual: Password বসিয়ে Continue চাপুন", waitingForManual = true)
                 }
                 return
             }
 
             if (isUsernameScreen(allNodes, joinedLower)) {
                 if (state.manualUsername) {
-                    XAppHybridController.updateStatus("Manual: Username বসিয়ে Next চাপুন", waitingForManual = true)
+                    XAppHybridController.updateStatus("Manual: Username বসিয়ে Continue চাপুন", waitingForManual = true)
                 }
                 return
             }
 
-            // 4) "Create your account" — Summary confirmation ("Sign up") vs Form ("Name", "Mail", "DOB")
+            // 3) Birthday / Date picker screen ("When's your birthday?" or modal DatePicker)
+            if (state.autoNameAndDob && !dobFilledInRun && handleDatePickerIfPresent(allNodes, joinedLower, state)) {
+                followUpDelayMs = randRange(300, 520)
+                return
+            }
+
+            // 4) New X wizard standalone "What's your name?" screen
+            if (isStandaloneNameScreen(allNodes, joinedLower)) {
+                if (handleStandaloneNameScreen(allNodes, state)) {
+                    followUpDelayMs = randRange(320, 560)
+                }
+                return
+            }
+
+            // 5) New X wizard standalone Email entry screen ("What's your email?")
+            if (isStandaloneMailScreen(allNodes, joinedLower)) {
+                if (state.manualMail) {
+                    XAppHybridController.updateStatus("Manual: Mail বসিয়ে Continue চাপুন", waitingForManual = true)
+                }
+                return
+            }
+
+            // 6) Classic "Create your account" — Summary confirmation ("Sign up") vs Form ("Name", "Mail", "DOB")
             if (joinedLower.contains("create your account")) {
                 val editFields = allNodes.filter { isVisibleEditableText(it) }
                 val signUpBtn = findClickableByExactText(allNodes, listOf("sign up", "create account"))
@@ -229,6 +249,7 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                         XAppHybridController.updateStatus("Auto: Sign up কনফার্ম করছে...", waitingForManual = false)
                         delay(randRange(420, 820))
                         humanGestureTap(signUpBtn)
+                        followUpDelayMs = randRange(420, 720)
                     }
                     return
                 }
@@ -240,7 +261,7 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 5) "Customize your experience"
+            // 7) "Customize your experience"
             if (joinedLower.contains("customize your experience") ||
                 joinedLower.contains("track where you see x content")
             ) {
@@ -256,7 +277,7 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // 6) Onboarding flows (Profile photo, Notifications/Contacts skip, Languages, Interests, Follow, Privacy)
+            // 8) Onboarding flows (Profile photo, Notifications/Contacts skip, Languages, Interests, Follow, Privacy)
             if (state.autoOnboardingAndPrivacy) {
                 if (handleOnboardingScreens(allNodes, joinedLower)) {
                     followUpDelayMs = randRange(320, 620)
@@ -264,7 +285,7 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 7) Welcome / Landing ("Create account")
+            // 9) Welcome / Landing ("See what's happening" -> Email icon or "Create account")
             if (state.autoWelcomeAndButtons && isWelcomeScreen(allNodes, joinedLower)) {
                 val createBtn = findClickableByExactText(allNodes, listOf("create account"))
                 if (createBtn != null && createBtn.isEnabled && canThrottle("welcome_create", 2000L)) {
@@ -274,9 +295,17 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                     followUpDelayMs = randRange(420, 750)
                     return
                 }
+                val emailIconBtn = findWelcomeEmailIconButton(allNodes)
+                if (emailIconBtn != null && emailIconBtn.isEnabled && canThrottle("welcome_email_icon", 2400L)) {
+                    XAppHybridController.updateStatus("Auto: Email দিয়ে শুরু করছে...", waitingForManual = false)
+                    delay(randRange(450, 880))
+                    humanGestureTap(emailIconBtn)
+                    followUpDelayMs = randRange(450, 780)
+                    return
+                }
             }
 
-            // 8) Home timeline reached
+            // 10) Home timeline reached
             if (!completedReportedForRun && isHomeFeedReached(allNodes, joinedLower)) {
                 completedReportedForRun = true
                 XAppHybridController.markRunCompleted(this)
@@ -286,7 +315,7 @@ class XAppHybridAccessibilityService : AccessibilityService() {
             // Fallback: handle Mail field waiting if user is on phone/email edit screen
             val edits = allNodes.filter { isVisibleEditableText(it) }
             if (state.manualMail && edits.any { isMailOrPhoneNode(it) }) {
-                XAppHybridController.updateStatus("Manual: Mail বসিয়ে Next চাপুন", waitingForManual = true)
+                XAppHybridController.updateStatus("Manual: Mail বসিয়ে Continue চাপুন", waitingForManual = true)
             }
         } finally {
             isProcessingStep = false
@@ -295,6 +324,44 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                 scheduleScan(nextDelay)
             }
         }
+    }
+
+    private suspend fun handleStandaloneNameScreen(
+        allNodes: List<AccessibilityNodeInfo>,
+        state: XAppHybridUiState
+    ): Boolean {
+        val edits = allNodes.filter { isVisibleEditableText(it) }
+        val nameNode = edits.firstOrNull() ?: return false
+        val curName = actualTextExcludingHint(nameNode)
+
+        if (state.autoNameAndDob && curName.isBlank() && !nameFilledInRun && canThrottle("type_name", 3500L)) {
+            XAppHybridController.updateStatus("Auto: Name (${state.generatedName}) লিখছে...", waitingForManual = false)
+            val ok = humanTypeIntoNode(
+                node = nameNode,
+                targetText = state.generatedName,
+                allowTypo = state.humanTypoAndSpeed
+            )
+            if (ok) {
+                nameFilledInRun = true
+                delay(randRange(320, 580))
+            }
+            return ok
+        }
+
+        if (curName.isNotBlank()) {
+            nameFilledInRun = true
+        }
+
+        if (state.autoWelcomeAndButtons || state.autoNameAndDob) {
+            val contBtn = findClickableByExactText(allNodes, listOf("continue", "next"))
+            if (contBtn != null && contBtn.isEnabled && curName.isNotBlank() && canThrottle("name_continue", 1800L)) {
+                XAppHybridController.updateStatus("Auto: Name Continue...", waitingForManual = false)
+                delay(randRange(380, 720))
+                humanGestureTap(contBtn)
+                return true
+            }
+        }
+        return false
     }
 
     private suspend fun handleCreateAccountForm(
@@ -365,6 +432,8 @@ class XAppHybridAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private data class ParsedDateReadout(val year: Int, val month: Int, val day: Int)
+
     private suspend fun handleDatePickerIfPresent(
         allNodes: List<AccessibilityNodeInfo>,
         joinedLower: String,
@@ -374,12 +443,15 @@ class XAppHybridAccessibilityService : AccessibilityService() {
             val cls = it.className?.toString().orEmpty()
             cls.contains("NumberPicker", ignoreCase = true) && it.isVisibleToUser
         }
-        val hasConfirmBtn = findClickableByExactText(
+        val confirmBtn = findClickableByExactText(
             allNodes,
-            listOf("done", "ok", "confirm", "set")
-        ) != null
+            listOf("continue", "next", "done", "ok", "confirm", "set")
+        )
+        val isBirthdayWizard = joinedLower.contains("when's your birthday") ||
+            joinedLower.contains("your birthday won't be shown")
         val isDateDialog = numberPickers.size >= 3 ||
-            (joinedLower.contains("date of birth") && hasConfirmBtn &&
+            isBirthdayWizard ||
+            (joinedLower.contains("date of birth") && confirmBtn != null &&
                 XAppHybridController.MONTHS_SHORT.any { joinedLower.contains(it.lowercase()) })
 
         if (!isDateDialog) return false
@@ -405,7 +477,7 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                             maxSteps = 14
                         )
                     }
-                    currentVal.toIntOrNull()?.let { it in 1900..2030 } == true -> {
+                    currentVal.toIntOrNull()?.let { it in 1900..2035 } == true -> {
                         adjustWheelToTarget(
                             picker = picker,
                             targetIndex = state.dobYear,
@@ -423,19 +495,235 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                     }
                 }
             }
+        } else {
+            // Custom / Compose 3-column birthday wheel (as on "When's your birthday?")
+            adjustBirthdayColumnsWithReadout(allNodes, state)
         }
 
         delay(randRange(260, 480))
-        val doneBtn = findClickableByExactText(allNodes, listOf("done", "ok", "confirm", "set"))
-        if (doneBtn != null && canThrottle("dob_done", 1500L)) {
-            humanGestureTap(doneBtn)
-            dobFilledInRun = true
-            delay(randRange(350, 620))
+        val freshNodes = collectCurrentTwitterNodes()
+        val liveReadout = parseDateReadout(freshNodes.ifEmpty { allNodes })
+        val currentYearNow = Calendar.getInstance().get(Calendar.YEAR)
+        val isAdultReady = liveReadout == null || liveReadout.year <= currentYearNow - 19
+
+        if (!isAdultReady) {
+            // Keep adjusting until adult DOB is confirmed on live readout
             return true
         }
-        // On X Android app, the DOB wheel picker sits inline at the bottom without a Done button.
-        dobFilledInRun = true
-        return !joinedLower.contains("create your account")
+
+        val doneBtn = findClickableByExactText(
+            freshNodes.ifEmpty { allNodes },
+            listOf("continue", "next", "done", "ok", "confirm", "set")
+        )
+        if (doneBtn != null && doneBtn.isEnabled && canThrottle("dob_done", 1500L)) {
+            humanGestureTap(doneBtn)
+            dobFilledInRun = true
+            delay(randRange(380, 650))
+            return true
+        }
+        // Inline picker inside "Create your account" form without a standalone confirm button
+        if (joinedLower.contains("create your account")) {
+            dobFilledInRun = true
+            return false
+        }
+        return true
+    }
+
+    private suspend fun adjustBirthdayColumnsWithReadout(
+        initialNodes: List<AccessibilityNodeInfo>,
+        state: XAppHybridUiState
+    ) {
+        val (dayCol, monthCol, yearCol) = detectBirthdayColumnBounds(initialNodes) ?: return
+
+        // 1) Adjust Year first (most critical for adult age check)
+        adjustColumnViaSwipe(
+            colRect = yearCol,
+            targetValue = state.dobYear,
+            maxSteps = 20,
+            readCurrent = { nodes -> parseDateReadout(nodes)?.year ?: -1 },
+            defaultSwipeDownToDecrease = true
+        )
+
+        // 2) Adjust Month
+        adjustColumnViaSwipe(
+            colRect = monthCol,
+            targetValue = state.dobMonth,
+            maxSteps = 14,
+            readCurrent = { nodes -> parseDateReadout(nodes)?.month ?: -1 },
+            defaultSwipeDownToDecrease = true
+        )
+
+        // 3) Adjust Day
+        adjustColumnViaSwipe(
+            colRect = dayCol,
+            targetValue = state.dobDay,
+            maxSteps = 18,
+            readCurrent = { nodes -> parseDateReadout(nodes)?.day ?: -1 },
+            defaultSwipeDownToDecrease = true
+        )
+    }
+
+    private suspend fun adjustColumnViaSwipe(
+        colRect: Rect,
+        targetValue: Int,
+        maxSteps: Int,
+        readCurrent: (List<AccessibilityNodeInfo>) -> Int,
+        defaultSwipeDownToDecrease: Boolean
+    ) {
+        if (colRect.isEmpty) return
+        var swipeDownIncreases = !defaultSwipeDownToDecrease
+        for (step in 0 until maxSteps) {
+            val nodes = collectCurrentTwitterNodes()
+            val cur = readCurrent(nodes)
+            if (cur <= 0 || cur == targetValue) break
+
+            val diff = targetValue - cur
+            val absDiff = abs(diff)
+            // If need larger value: swipe opposite of decrease direction
+            val swipeDown = if (diff > 0) swipeDownIncreases else !swipeDownIncreases
+
+            val colHeight = colRect.height().coerceAtLeast(180).toFloat()
+            val dist = when {
+                absDiff >= 10 -> (colHeight * 0.56f).coerceIn(170f, 360f)
+                absDiff >= 5 -> (colHeight * 0.40f).coerceIn(120f, 260f)
+                absDiff >= 2 -> (colHeight * 0.25f).coerceIn(78f, 160f)
+                else -> (colHeight * 0.16f).coerceIn(52f, 110f)
+            }
+            val duration = when {
+                absDiff >= 8 -> randRange(145, 200)
+                absDiff >= 3 -> randRange(155, 215)
+                else -> randRange(165, 225)
+            }
+
+            val rng = ThreadLocalRandom.current()
+            val cx = (colRect.exactCenterX() + (rng.nextFloat() - 0.5f) * 14f).coerceAtLeast(8f)
+            val cy = colRect.exactCenterY()
+            val startY = if (swipeDown) cy - dist * 0.45f else cy + dist * 0.45f
+            val endY = if (swipeDown) cy + dist * 0.45f else cy - dist * 0.45f
+
+            humanSwipe(cx, startY, cx + (rng.nextFloat() - 0.5f) * 5f, endY, duration)
+            delay(if (absDiff >= 5) randRange(460, 640) else randRange(250, 390))
+
+            val after = readCurrent(collectCurrentTwitterNodes())
+            if (after > 0 && after != cur) {
+                val movedTowardTarget = abs(targetValue - after) < absDiff ||
+                    (cur < targetValue && after > targetValue && after - targetValue < absDiff) ||
+                    (cur > targetValue && after < targetValue && targetValue - after < absDiff)
+                if (step == 0 && !movedTowardTarget) {
+                    swipeDownIncreases = !swipeDownIncreases
+                }
+            }
+        }
+    }
+
+    private fun detectBirthdayColumnBounds(nodes: List<AccessibilityNodeInfo>): Triple<Rect, Rect, Rect>? {
+        val dm = resources.displayMetrics
+        val sw = dm.widthPixels.coerceAtLeast(720)
+        val sh = dm.heightPixels.coerceAtLeast(1280)
+
+        // Check scrollable column nodes in the lower half first
+        val scrollCols = nodes.filter { n ->
+            if (!n.isVisibleToUser || !n.isScrollable) return@filter false
+            val r = Rect().apply { n.getBoundsInScreen(this) }
+            r.top >= (sh * 0.40f) && r.height() >= 120 && r.width() in 60..(sw * 0.55f).toInt()
+        }.sortedBy { Rect().apply { it.getBoundsInScreen(this) }.left }
+
+        if (scrollCols.size >= 3) {
+            return Triple(
+                Rect().apply { scrollCols[0].getBoundsInScreen(this) },
+                Rect().apply { scrollCols[1].getBoundsInScreen(this) },
+                Rect().apply { scrollCols[2].getBoundsInScreen(this) }
+            )
+        }
+
+        // Cluster visible day / month / year text items inside the wheel region
+        val continueBtn = findClickableByExactText(nodes, listOf("continue", "next", "done"))
+        val pickerBottom = if (continueBtn != null) {
+            Rect().apply { continueBtn.getBoundsInScreen(this) }.top - 16
+        } else {
+            (sh * 0.86f).toInt()
+        }
+        val pickerTop = (sh * 0.50f).toInt()
+
+        val dayRects = ArrayList<Rect>()
+        val monthRects = ArrayList<Rect>()
+        val yearRects = ArrayList<Rect>()
+
+        for (n in nodes) {
+            if (!n.isVisibleToUser) continue
+            val txt = nodeDisplayText(n).trim()
+            if (txt.isEmpty()) continue
+            val r = Rect().apply { n.getBoundsInScreen(this) }
+            if (r.top < pickerTop || r.bottom > pickerBottom) continue
+
+            val asInt = txt.toIntOrNull()
+            when {
+                asInt != null && asInt in 1..31 -> dayRects.add(r)
+                asInt != null && asInt in 1900..2035 -> yearRects.add(r)
+                parseMonthIndex(txt) > 0 && !txt.contains(",") -> monthRects.add(r)
+            }
+        }
+
+        val unionYTop = (dayRects + monthRects + yearRects).minOfOrNull { it.top } ?: (sh * 0.62f).toInt()
+        val unionYBottom = (dayRects + monthRects + yearRects).maxOfOrNull { it.bottom } ?: (pickerBottom - 20)
+        val fallbackHeight = (unionYBottom - unionYTop).coerceAtLeast(220)
+
+        fun unionRect(list: List<Rect>, defaultLeftFrac: Float, defaultRightFrac: Float): Rect {
+            if (list.isEmpty()) {
+                return Rect(
+                    (sw * defaultLeftFrac).toInt(),
+                    unionYTop,
+                    (sw * defaultRightFrac).toInt(),
+                    unionYTop + fallbackHeight
+                )
+            }
+            val u = Rect(list.first())
+            for (item in list.drop(1)) u.union(item)
+            u.top = unionYTop
+            u.bottom = (unionYTop + fallbackHeight).coerceAtLeast(u.bottom)
+            return u
+        }
+
+        val dayR = unionRect(dayRects, 0.05f, 0.31f)
+        val monthR = unionRect(monthRects, 0.33f, 0.67f)
+        val yearR = unionRect(yearRects, 0.69f, 0.95f)
+        return Triple(dayR, monthR, yearR)
+    }
+
+    private fun parseDateReadout(nodes: List<AccessibilityNodeInfo>): ParsedDateReadout? {
+        val monthRegex = Regex("\\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\.?\\s+(\\d{1,2}),?\\s+(19\\d{2}|20\\d{2})\\b", RegexOption.IGNORE_CASE)
+        val dmyRegex = Regex("\\b(\\d{1,2})\\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\.?\\s+(19\\d{2}|20\\d{2})\\b", RegexOption.IGNORE_CASE)
+
+        for (n in nodes) {
+            if (!n.isVisibleToUser) continue
+            val txt = nodeDisplayText(n)
+            if (txt.length !in 8..30) continue
+            monthRegex.find(txt)?.let { m ->
+                val month = parseMonthIndex(m.groupValues[1])
+                val day = m.groupValues[2].toIntOrNull() ?: -1
+                val year = m.groupValues[3].toIntOrNull() ?: -1
+                if (month in 1..12 && day in 1..31 && year in 1900..2035) {
+                    return ParsedDateReadout(year = year, month = month, day = day)
+                }
+            }
+            dmyRegex.find(txt)?.let { m ->
+                val day = m.groupValues[1].toIntOrNull() ?: -1
+                val month = parseMonthIndex(m.groupValues[2])
+                val year = m.groupValues[3].toIntOrNull() ?: -1
+                if (month in 1..12 && day in 1..31 && year in 1900..2035) {
+                    return ParsedDateReadout(year = year, month = month, day = day)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun collectCurrentTwitterNodes(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>(128)
+        for (r in collectTwitterRoots()) {
+            collectNodesDfs(r, out)
+        }
+        return out
     }
 
     private suspend fun adjustWheelToTarget(
@@ -688,13 +976,16 @@ class XAppHybridAccessibilityService : AccessibilityService() {
         }
 
         val sb = StringBuilder()
+        var directSetSupported = true
         for (i in targetText.indices) {
             val ch = targetText[i]
             val curNode = refreshNode(node) ?: node
 
             if (i == typoIdx && wrongChar != '\u0000') {
                 sb.append(wrongChar)
-                setNodeTextDirect(curNode, sb.toString())
+                if (!setNodeTextDirect(curNode, sb.toString())) {
+                    directSetSupported = false
+                }
                 delay(randRange(210, 410)) // human notices typo
 
                 sb.setLength(sb.length - 1)
@@ -703,7 +994,10 @@ class XAppHybridAccessibilityService : AccessibilityService() {
             }
 
             sb.append(ch)
-            setNodeTextDirect(refreshNode(node) ?: curNode, sb.toString())
+            if (!setNodeTextDirect(refreshNode(node) ?: curNode, sb.toString())) {
+                directSetSupported = false
+                if (i == 0) break
+            }
 
             val baseDelay = when {
                 ch == ' ' -> randRange(135, 250)
@@ -716,15 +1010,22 @@ class XAppHybridAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Strict post-typing accuracy check & guarantee
-        delay(120L)
+        // Strict post-typing accuracy check & Clipboard paste fallback if ACTION_SET_TEXT is rejected
+        delay(130L)
         val finalNode = refreshNode(node) ?: node
         val finalActual = actualTextExcludingHint(finalNode)
         if (finalActual != targetText) {
-            setNodeTextDirect(finalNode, targetText)
-            delay(100L)
+            if (directSetSupported) {
+                setNodeTextDirect(finalNode, targetText)
+                delay(120L)
+            }
+            val verifyAfterDirect = actualTextExcludingHint(refreshNode(node) ?: finalNode)
+            if (verifyAfterDirect != targetText) {
+                pasteTextIntoNode(refreshNode(node) ?: finalNode, targetText)
+                delay(150L)
+            }
         }
-        return true
+        return actualTextExcludingHint(refreshNode(node) ?: node).isNotBlank()
     }
 
     private fun setNodeTextDirect(node: AccessibilityNodeInfo, text: String): Boolean {
@@ -732,7 +1033,21 @@ class XAppHybridAccessibilityService : AccessibilityService() {
             val bundle = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
-            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
+            if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)) return true
+            val nested = findFirstEditTextChild(node)
+            if (nested != null && nested.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)) return true
+            false
+        }.getOrDefault(false)
+    }
+
+    private fun pasteTextIntoNode(node: AccessibilityNodeInfo, text: String): Boolean {
+        return runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText("x_hybrid_text", text))
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return true
+            val nested = findFirstEditTextChild(node)
+            nested?.performAction(AccessibilityNodeInfo.ACTION_PASTE) ?: false
         }.getOrDefault(false)
     }
 
@@ -881,8 +1196,10 @@ class XAppHybridAccessibilityService : AccessibilityService() {
         if (node.isShowingHintText) return ""
         if (hint.isNotEmpty() && raw.equals(hint, ignoreCase = true)) return ""
         val rawLow = raw.lowercase()
-        if (rawLow == "name" || rawLow == "date of birth" || rawLow == "phone or email" ||
-            rawLow == "phone number or email address" || rawLow == "email"
+        if (rawLow == "name" || rawLow == "john smith" || rawLow == "what's your name?" ||
+            rawLow == "date of birth" || rawLow == "phone or email" ||
+            rawLow == "phone number or email address" || rawLow == "email" ||
+            rawLow == "email address"
         ) {
             return ""
         }
@@ -972,14 +1289,72 @@ class XAppHybridAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isStandaloneNameScreen(allNodes: List<AccessibilityNodeInfo>, joinedLower: String): Boolean {
+        if (joinedLower.contains("username") || joinedLower.contains("birthday")) return false
+        if (joinedLower.contains("what's your name") || joinedLower.contains("enter your name")) {
+            return allNodes.any { isVisibleEditableText(it) }
+        }
+        return false
+    }
+
+    private fun isStandaloneMailScreen(allNodes: List<AccessibilityNodeInfo>, joinedLower: String): Boolean {
+        if (joinedLower.contains("what's your name") || joinedLower.contains("birthday") ||
+            joinedLower.contains("create your account") || joinedLower.contains("see what's happening")
+        ) {
+            return false
+        }
+        return joinedLower.contains("what's your email") ||
+            joinedLower.contains("enter your email") ||
+            joinedLower.contains("enter your email address")
+    }
+
     private fun isWelcomeScreen(allNodes: List<AccessibilityNodeInfo>, joinedLower: String): Boolean {
         if (joinedLower.contains("create your account")) return false
         val hasCreateBtn = findClickableByExactText(allNodes, listOf("create account")) != null
-        return hasCreateBtn && (
-            joinedLower.contains("see what's happening") ||
-                joinedLower.contains("have an account already") ||
-                joinedLower.contains("log in")
-            )
+        val hasNewWelcome = joinedLower.contains("see what's happening") ||
+            joinedLower.contains("continue with phone") ||
+            joinedLower.contains("login with username")
+        return hasNewWelcome || (hasCreateBtn && (joinedLower.contains("have an account already") || joinedLower.contains("log in")))
+    }
+
+    private fun findWelcomeEmailIconButton(allNodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        // 1) Semantic match by email/mail label or contentDescription
+        val labeled = allNodes.firstOrNull { n ->
+            if (!n.isVisibleToUser || !hasClickableTarget(n)) return@firstOrNull false
+            val m = nodeMetaLower(n)
+            (m.contains("email") || m.contains("mail")) &&
+                !m.contains("google") && !m.contains("phone") && !m.contains("username") &&
+                !m.contains("login") && !m.contains("terms") && !m.contains("privacy")
+        }
+        if (labeled != null) return findClickableAncestor(labeled)
+
+        // 2) Geometry fallback for unlabeled icon circles [Google | Email] above "or" / "Continue with Phone"
+        val dm = resources.displayMetrics
+        val sw = dm.widthPixels.coerceAtLeast(720)
+        val sh = dm.heightPixels.coerceAtLeast(1280)
+        val phoneOrDivider = allNodes.firstOrNull { n ->
+            val txt = nodeDisplayText(n).lowercase()
+            n.isVisibleToUser && (txt == "or" || txt.contains("continue with phone"))
+        }
+        val maxBottom = if (phoneOrDivider != null) {
+            Rect().apply { phoneOrDivider.getBoundsInScreen(this) }.top + 16
+        } else {
+            (sh * 0.72f).toInt()
+        }
+        val minTop = (sh * 0.30f).toInt()
+
+        val iconButtons = allNodes.filter { it.isVisibleToUser && it.isClickable && it.isEnabled }
+            .map { it to Rect().apply { it.getBoundsInScreen(this) } }
+            .filter { (n, r) ->
+                val meta = nodeMetaLower(n)
+                r.top >= minTop && r.bottom <= maxBottom &&
+                    r.width() in 70..(sw * 0.35f).toInt() &&
+                    r.height() in 70..(sh * 0.18f).toInt() &&
+                    !meta.contains("google")
+            }
+            .sortedBy { it.second.left }
+
+        return iconButtons.lastOrNull()?.first
     }
 
     private fun isHomeFeedReached(allNodes: List<AccessibilityNodeInfo>, joinedLower: String): Boolean {
@@ -1230,12 +1605,12 @@ class XAppHybridAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.END
                 x = dp(10)
-                y = dp(44)
+                y = dp(8)
             }
 
             // Allow smooth finger drag to reposition the floating pill out of the way

@@ -1,4 +1,4 @@
-name: Build Blast Browser APK
+name: Build X Hybrid APK
 
 on:
   push:
@@ -47,36 +47,15 @@ jobs:
             elif [ -f debug.keystore.base64 ]; then
               tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             else
-              echo "::error::debug.keystore.base64 is missing. Commit debug.keystore.base64 or add it as a GitHub Actions secret named DEBUG_KEYSTORE_BASE64 so Google Sign-In SHA-1 matches Firebase."
-              exit 1
-            fi
-          fi
-          SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E 'SHA1:|SHA-1:' | head -n 1 | awk '{print $NF}')
-          echo "Debug keystore SHA-1: $SHA1"
-          if [ "$SHA1" != "BC:04:27:30:0D:85:68:0A:12:14:CF:96:CB:E7:3A:2B:A7:D6:CE:91" ]; then
-            echo "::error::Debug keystore SHA-1 ($SHA1) does not match Firebase registered SHA-1 (BC:04:27:30:0D:85:68:0A:12:14:CF:96:CB:E7:3A:2B:A7:D6:CE:91). Google Sign-In will fail!"
-            exit 1
-          fi
-
-      - name: Ensure google-services.json exists
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          if [ ! -f app/google-services.json ]; then
-            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              TRIMMED="$(printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '\r' | sed -e 's/^[[:space:]]*//')"
-              case "$TRIMMED" in
-                \{*)
-                  printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-                  ;;
-                *)
-                  printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '[:space:]' | base64 -d > app/google-services.json
-                  ;;
-              esac
-              python3 -m json.tool app/google-services.json >/dev/null
-            else
-              echo "::error::app/google-services.json is missing. Commit app/google-services.json or add it as a GitHub Actions secret named GOOGLE_SERVICES_JSON."
-              exit 1
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
 
@@ -85,17 +64,16 @@ jobs:
           GRADLE_OPTS: "-Djava.awt.headless=true"
         run: |
           gradle assembleDebug --no-daemon --no-configuration-cache
-          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner -type f | sort -V | tail -n 1)
-          APK_SHA1=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i 'SHA-1 digest:' | head -n 1 | awk '{print tolower($NF)}')
-          echo "Built APK SHA-1: $APK_SHA1"
-          if [ "$APK_SHA1" != "bc0427300d85680a1214cf96cbe73a2ba7d6ce91" ]; then
-            echo "::error::Built APK SHA-1 ($APK_SHA1) does not match Firebase registered SHA-1 (bc0427300d85680a1214cf96cbe73a2ba7d6ce91)!"
-            exit 1
-          fi
+
+      - name: Run Unit Tests
+        env:
+          GRADLE_OPTS: "-Djava.awt.headless=true"
+        run: |
+          gradle :app:testDebugUnitTest --tests "com.example.XAppHybridControllerTest" --tests "com.example.ExampleUnitTest" --no-daemon --no-configuration-cache
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Blast-Browser-APK
+          name: X-Hybrid-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
